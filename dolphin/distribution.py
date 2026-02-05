@@ -56,6 +56,28 @@ class Distribution:
         # assert a.type == np.bool_, "All inputs must have the type `np.bool_`"
 
         return a.__compute_possibilities(a, lambda s1, s2 : not s1)
+
+    @staticmethod
+    def from_value(value, reference: Distribution) -> Distribution:
+        """
+        Create a trivial Distribution from a single value with probability 1.
+
+        Args:
+            value: The value to wrap (any Python object)
+            reference: A reference Distribution to match batch size and device
+
+        Returns:
+            A Distribution with a single symbol and probability 1, matching
+            the batch dimensions of the reference distribution.
+
+        Usage:
+            d = Distribution.from_value(5, existing_dist)
+            # d has symbol [5] with prob 1, same batch size as existing_dist
+        """
+        batch_size = reference.tags.shape[0]
+        device = reference.tags.device
+        trivial_probs = torch.ones((batch_size, 1), device=device)
+        return Distribution(trivial_probs, [value])
         
     def __get_symbols_from_array(self, symbol_list):
         if isinstance(symbol_list, np.ndarray) and len(symbol_list.shape) == 1:
@@ -163,7 +185,7 @@ class Distribution:
                 return Distribution.copy(dist)
         all_dists = [dist.sample_top_k(dist.k) for dist in all_dists]
 
-        tags_list, combined_src = self.provenance.combine_tag_sources(all_dists[0], all_dists[1])
+        tags_list, combined_src = self.provenance.combine_tag_sources_multi(all_dists)
         num_lists = [len(dist.symbols) for dist in all_dists]
         symbol_lists = [dist.symbols for dist in all_dists]
         index_combinations = np.indices(num_lists).reshape(len(num_lists), -1).T
@@ -172,7 +194,7 @@ class Distribution:
         res_list = [function(*combination) for combination in zip(*args)]
         results = self.__get_symbols_from_array(res_list)
 
-        final_tags = self.provenance.cartesian_prod(tags_list[0], tags_list[1])
+        final_tags = self.provenance.cartesian_prod_multi(tags_list)
         prod_distribution = Distribution(final_tags, results, dist_as_probs=False, src=combined_src)
 
         if conditional:
@@ -183,19 +205,30 @@ class Distribution:
 
         return d
 
-    def __compute_possibilities(self, dist_b: Union[Distribution|np.ndarray|Any], function: Callable, conditional = False) -> Distribution:
+    def __compute_possibilities(self, dists: Union[List[Union[Distribution, np.ndarray, Any]], Distribution, np.ndarray, Any], function: Callable, conditional = False) -> Distribution:
         assert self.provenance is not None, "Provenance not set"
-        if not isinstance(dist_b, Distribution):
-            if isinstance(dist_b, np.ndarray):
-                assert len(dist_b) == len(self.symbols), "Length of symbols must match"
-                dist_b = Distribution(torch.ones(self.tags.shape[:2], device=self.tags.device), dist_b)
-            else:
-                if self.tags.dim() > 1:
-                    dist_b = Distribution(torch.ones((self.tags.shape[0], 1), device=self.tags.device), [dist_b, ])
+        
+        # Normalize input to a list (handle both list and tuple)
+        if isinstance(dists, (list, tuple)):
+            dists = list(dists)
+        else:
+            dists = [dists]
+        
+        # Convert each non-Distribution item to a Distribution
+        processed_dists = []
+        for dist_b in dists:
+            if not isinstance(dist_b, Distribution):
+                if isinstance(dist_b, np.ndarray):
+                    assert len(dist_b) == len(self.symbols), "Length of symbols must match"
+                    dist_b = Distribution(torch.ones(self.tags.shape[:2], device=self.tags.device), dist_b)
                 else:
-                    dist_b = Distribution(torch.ones(1, device=self.tags.device), [dist_b, ])
+                    if self.tags.dim() > 1:
+                        dist_b = Distribution(torch.ones((self.tags.shape[0], 1), device=self.tags.device), [dist_b, ])
+                    else:
+                        dist_b = Distribution(torch.ones(1, device=self.tags.device), [dist_b, ])
+            processed_dists.append(dist_b)
 
-        res = self.__calculate_possibilities(dist_b, function, conditional)
+        res = self.__calculate_possibilities(processed_dists, function, conditional)
         return res
     
     def apply(self, distributions: List[Distribution], function: Callable) -> Distribution:
