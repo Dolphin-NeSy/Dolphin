@@ -346,6 +346,69 @@ class Distribution:
     
     def __hash__(self):
         return hash(self.id)
+
+    # =========================================================================
+    # PyTorch Integration - Allow Distribution to work with torch functions
+    # =========================================================================
+    
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        """
+        Enable Distribution to work with PyTorch functions by auto-extracting probabilities.
+        
+        When a Distribution is passed to a torch function (e.g., F.cross_entropy),
+        this method is called. It extracts probabilities from any Distribution arguments
+        and passes them to the original function.
+        
+        Example:
+            dist = model(x)  # Returns Distribution
+            loss = F.cross_entropy(dist, target)  # Works directly!
+        """
+        if kwargs is None:
+            kwargs = {}
+        
+        # Convert Distribution args to probability tensors
+        def convert_arg(arg):
+            if isinstance(arg, Distribution):
+                return arg.get_probabilities()
+            elif isinstance(arg, (list, tuple)):
+                # Recursively handle nested lists/tuples (e.g., torch.stack([dist1, dist2]))
+                return type(arg)(convert_arg(a) for a in arg)
+            return arg
+        
+        converted_args = tuple(convert_arg(arg) for arg in args)
+        converted_kwargs = {k: convert_arg(v) for k, v in kwargs.items()}
+        
+        result = func(*converted_args, **converted_kwargs)
+        return result
+    
+    def to(self, device):
+        """Move Distribution to a device."""
+        new_tags = self.tags.to(device)
+        return Distribution(new_tags, self.symbols, dist_as_probs=False, src=self.src)
+    
+    def cpu(self):
+        """Move Distribution to CPU."""
+        return self.to('cpu')
+    
+    def cuda(self, device=None):
+        """Move Distribution to CUDA."""
+        if device is None:
+            return self.to('cuda')
+        return self.to(f'cuda:{device}')
+    
+    def __getattr__(self, name):
+        """Delegate unknown attributes to the probability tensor."""
+        # Avoid infinite recursion by checking for internal attributes
+        if name in ('tags', 'symbols', 'src', 'provenance'):
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        
+        try:
+            probs = self.get_probabilities()
+            attr = getattr(probs, name)
+            return attr
+        except AttributeError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
     
     def filter(self, filter_function) -> Distribution:
         filtered_indices = [ filter_function(s) for s in self.symbols ]

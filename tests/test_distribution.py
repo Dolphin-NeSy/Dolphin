@@ -550,6 +550,155 @@ class TestStaticMethods:
 
 
 # =============================================================================
+# Tests for PyTorch Integration (__torch_function__)
+# =============================================================================
+
+class TestPyTorchIntegration:
+    """Tests for Distribution working with PyTorch functions."""
+
+    def test_cross_entropy_direct(self):
+        """Test Distribution works directly with F.cross_entropy."""
+        import torch.nn.functional as F
+        
+        probs = torch.tensor([[0.1, 0.2, 0.7], [0.8, 0.1, 0.1]])
+        dist = Distribution(probs, [0, 1, 2])
+        target = torch.tensor([2, 0])
+        
+        # Should work directly without calling get_probabilities()
+        loss = F.cross_entropy(dist, target)
+        
+        assert isinstance(loss, torch.Tensor)
+        assert loss.dim() == 0  # scalar loss
+
+    def test_nll_loss_direct(self):
+        """Test Distribution works directly with F.nll_loss."""
+        import torch.nn.functional as F
+        
+        # Use log_softmax style probs
+        logits = torch.tensor([[0.1, 0.2, 0.7], [0.8, 0.1, 0.1]])
+        log_probs = F.log_softmax(logits, dim=-1)
+        dist = Distribution(log_probs, [0, 1, 2])
+        target = torch.tensor([2, 0])
+        
+        loss = F.nll_loss(dist, target)
+        
+        assert isinstance(loss, torch.Tensor)
+
+    def test_softmax_function(self):
+        """Test torch.softmax works on Distribution."""
+        logits = torch.tensor([[1.0, 2.0, 3.0]])
+        dist = Distribution(logits, ['a', 'b', 'c'])
+        
+        result = torch.softmax(dist, dim=-1)
+        
+        assert isinstance(result, torch.Tensor)
+        assert torch.allclose(result.sum(dim=-1), torch.tensor([1.0]))
+
+    def test_log_softmax_function(self):
+        """Test torch.log_softmax works on Distribution."""
+        logits = torch.tensor([[1.0, 2.0, 3.0]])
+        dist = Distribution(logits, ['a', 'b', 'c'])
+        
+        result = torch.log_softmax(dist, dim=-1)
+        
+        assert isinstance(result, torch.Tensor)
+        assert (result <= 0).all()  # log probs are negative or zero
+
+    def test_torch_sum(self):
+        """Test torch.sum works on Distribution."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        result = torch.sum(dist)
+        
+        assert isinstance(result, torch.Tensor)
+        assert torch.isclose(result, torch.tensor(1.0))
+
+    def test_torch_mean(self):
+        """Test torch.mean works on Distribution."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        result = torch.mean(dist)
+        
+        assert isinstance(result, torch.Tensor)
+
+    def test_shape_property(self):
+        """Test shape property returns probability tensor shape."""
+        probs = torch.tensor([[0.2, 0.3, 0.5], [0.1, 0.6, 0.3]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        assert dist.shape == torch.Size([2, 3])
+
+    def test_device_property(self):
+        """Test device property."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        assert dist.device == torch.device('cpu')
+
+    def test_dim_method(self):
+        """Test dim method returns number of dimensions."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        assert dist.dim() == 2
+
+    def test_size_method(self):
+        """Test size method."""
+        probs = torch.tensor([[0.2, 0.3, 0.5], [0.1, 0.6, 0.3]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        assert dist.size() == torch.Size([2, 3])
+        assert dist.size(0) == 2
+        assert dist.size(1) == 3
+
+    def test_to_device(self):
+        """Test moving Distribution to different device."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        # Move to CPU (should work on any system)
+        cpu_dist = dist.to('cpu')
+        
+        assert isinstance(cpu_dist, Distribution)
+        assert cpu_dist.device == torch.device('cpu')
+        assert list(cpu_dist.symbols) == list(dist.symbols)
+
+    def test_cpu_method(self):
+        """Test cpu() method."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        
+        cpu_dist = dist.cpu()
+        
+        assert cpu_dist.device == torch.device('cpu')
+
+    def test_multiple_distributions_in_function(self):
+        """Test multiple Distributions passed to torch function."""
+        probs1 = torch.tensor([[0.2, 0.3, 0.5]])
+        probs2 = torch.tensor([[0.1, 0.4, 0.5]])
+        dist1 = Distribution(probs1, ['a', 'b', 'c'])
+        dist2 = Distribution(probs2, ['x', 'y', 'z'])
+        
+        # torch.stack should convert both to tensors
+        result = torch.stack([dist1, dist2])
+        
+        assert isinstance(result, torch.Tensor)
+        assert result.shape == torch.Size([2, 1, 3])
+
+    def test_torch_matmul(self):
+        """Test torch.matmul works with Distribution."""
+        probs = torch.tensor([[0.2, 0.3, 0.5]])
+        dist = Distribution(probs, [1, 2, 3])
+        weight = torch.tensor([[1.0], [2.0], [3.0]])
+        
+        result = torch.matmul(dist, weight)
+        
+        assert isinstance(result, torch.Tensor)
+
+
+# =============================================================================
 # Tests for Edge Cases
 # =============================================================================
 

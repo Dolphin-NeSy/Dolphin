@@ -134,7 +134,7 @@ class MNISTSumNNet(nn.Module):
     for i in range(1, len(x)):
       a = a + self.mnist_net(x[i])
 
-    return a.get_probabilities() # Tensor b x (sum_n*9 + 1)
+    return a
 
 
 def bce_loss(output, ground_truth):

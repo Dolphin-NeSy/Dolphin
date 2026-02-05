@@ -100,94 +100,103 @@ def digit_formula(a, b, c):
 result = add(multiply(d1, d2), d3)
 ```
 
-### Step 4: Extract Probabilities for Training
+### Step 4: Build a Trainable Model
 
-Use `.get_probabilities()` to convert back to tensors for loss computation:
+Wrap your symbolic computation in an `nn.Module`. The forward pass returns a Distribution, which you convert to probabilities at the end:
 
 ```python
-class DigitSumModel(nn.Module):
-    def __init__(self):
+class MNISTSumN(nn.Module):
+    def __init__(self, n_digits=2):
         super().__init__()
-        self.digit_net = DigitClassifier()
+        self.n_digits = n_digits
+        self.digit_net = DigitClassifier()  # From Step 1
 
     def forward(self, images):
-        # Each image produces a Distribution over digits
-        d1 = self.digit_net(images[0])
-        d2 = self.digit_net(images[1])
-        
-        # Sum the distributions
-        result = add(d1, d2)
-        
-        # Get probability tensor for loss computation
-        return result.get_probabilities()
-
-# Training loop
-model = DigitSumModel()
-optimizer = torch.optim.Adam(model.parameters())
-
-for images, target_sum in dataloader:
-    output = model(images)  # Probabilities over [0-18]
-    loss = F.cross_entropy(output, target_sum)
-    loss.backward()
-    optimizer.step()
+        # images: (batch_size, n_digits, 1, 28, 28)
+        result = self.digit_net(images[:, 0])
+        for i in range(1, self.n_digits):
+            result = add(result, self.digit_net(images[:, i]))
+        return result.get_probabilities()  # Convert to tensor for loss
 ```
 
-### Complete Example: MNIST Sum
+The model takes a batch of image tuples and returns a probability tensor over possible sums. For 2 digits, the output shape is `(batch_size, 19)` — probabilities for sums 0 through 18.
 
-Here's a complete example that sums N MNIST digit images:
+### Step 5: Compute Loss
+
+Use `.get_probabilities()` to get a standard PyTorch tensor, then apply any loss function:
 
 ```python
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import dolphin
-from dolphin import Distribution
-from dolphin.provenances import get_provenance
+model = MNISTSumN(n_digits=2)
+images = batch_of_image_pairs  # (batch, 2, 1, 28, 28)
+target_sums = labels           # (batch,) with values in [0, 18]
 
-# Setup provenance
-Distribution.provenance = get_provenance("damp")
+output = model(images)         # (batch, 19) probability tensor
+loss = F.cross_entropy(output, target_sums)
+```
 
-# Define the digit classifier with automatic Distribution wrapping
-@dolphin.distribution(range(10))
-class MNISTNet(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.conv1 = nn.Conv2d(1, 32, kernel_size=5)
-        self.conv2 = nn.Conv2d(32, 64, kernel_size=5)
-        self.fc1 = nn.Linear(1024, 1024)
-        self.fc2 = nn.Linear(1024, 10)
+The output of `.get_probabilities()` is a regular `torch.Tensor` with `requires_grad=True`, so it works with any PyTorch loss function.
 
-    def forward(self, x):
-        x = F.max_pool2d(self.conv1(x), 2)
-        x = F.max_pool2d(self.conv2(x), 2)
-        x = x.view(-1, 1024)
-        x = F.relu(self.fc1(x))
-        x = F.dropout(x, p=0.5, training=self.training)
-        x = self.fc2(x)
-        return F.softmax(x, dim=1)
+### Step 6: Backpropagation
 
-# Define symbolic addition
-@dolphin.function
-def add(a, b):
-    return a + b
+Call `loss.backward()` as usual. Gradients flow through the symbolic operations back to the neural network:
 
-# Model that sums N digits
-class MNISTSumN(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.digit_net = MNISTNet()
+```python
+optimizer.zero_grad()
+output = model(images)
+loss = F.cross_entropy(output, target_sums)
+loss.backward()  # Gradients propagate through add() back to DigitClassifier
+optimizer.step()
+```
 
-    def forward(self, images):
-        # images is a tuple of N image tensors
-        result = self.digit_net(images[0])
-        for i in range(1, len(images)):
-            result = add(result, self.digit_net(images[i]))
-        return result.get_probabilities()
+All Dolphin operations (addition, multiplication, composition) are implemented with differentiable tensor operations, so the standard PyTorch autograd machinery works without modification.
 
-# Usage
-model = MNISTSumN()
-images = (img1, img2, img3)  # 3 MNIST images
-output = model(images)  # Probabilities over sums 0-27
+### Step 7: Training Loop
+
+Put it together into a standard training loop:
+
+```python
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = MNISTSumN(n_digits=2).to(device)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+for epoch in range(10):
+    model.train()
+    total_loss = 0
+    
+    for images, target_sums in train_loader:
+        images = images.to(device)
+        target_sums = target_sums.to(device)
+        
+        optimizer.zero_grad()
+        output = model(images)
+        loss = F.cross_entropy(output, target_sums)
+        loss.backward()
+        optimizer.step()
+        
+        total_loss += loss.item()
+    
+    print(f"Epoch {epoch+1}: Loss = {total_loss / len(train_loader):.4f}")
+```
+
+### Step 8: Evaluation
+
+Evaluate using `argmax` to get the most likely sum:
+
+```python
+model.eval()
+correct = 0
+
+with torch.no_grad():
+    for images, target_sums in test_loader:
+        images = images.to(device)
+        target_sums = target_sums.to(device)
+        
+        output = model(images)
+        predictions = output.argmax(dim=1)
+        correct += (predictions == target_sums).sum().item()
+
+accuracy = correct / len(test_loader.dataset)
+print(f"Test Accuracy: {accuracy:.2%}")
 ```
 
 ### Working Directly with Distributions
