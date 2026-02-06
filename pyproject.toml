@@ -2,17 +2,50 @@
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["dolphin", "torchql"]
+[tool.setuptools.packages.find]
+include = ["dolphin*", "torchql*"]
 
 [project]
 name = "dolphin"
 version = "0.0.1"
 description = "A package for writing end-to-end differentiable neurosymbolic programs in Python."
 dependencies = [
-   "torch", "torchvision", "torchaudio", "deprecation", "tqdm", "numpy-indexed", "wandb", "transformers", "einops", "scipy", "av"
+   "numpy",
+   "deprecation",
+   "tqdm",
+   "numpy-indexed",
 ]
 requires-python = ">=3.8"
+
+[project.optional-dependencies]
+# PyTorch backend (original dolphin)
+torch = [
+   "torch",
+   "torchvision",
+   "torchaudio",
+   "wandb",
+   "transformers",
+   "einops",
+   "scipy",
+   "av",
+]
+# JAX backend (dolphin_jax)
+jax = [
+   "jax",
+   "jaxlib",
+   "flax",
+   "optax",
+]
+# All backends
+all = [
+   "dolphin[torch]",
+   "dolphin[jax]",
+]
+# Development dependencies
+dev = [
+   "pytest",
+   "dolphin[all]",
+]
 
 [project.urls]
 Homepage = "https://github.com/aadityanaik/Dolphin"
