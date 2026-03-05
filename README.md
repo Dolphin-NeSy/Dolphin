@@ -11,7 +11,7 @@ pip install -e .
 
 ## Running Experiments
 
-To run the experiments, you must first download the data. You can get it from the following drive link:
+To run the experiments, you must first download the data. You can get it from the following drive link: https://drive.google.com/file/d/1cP1W9OluX_lOUWn6jZ9QpEb5qtlopXCP/view?usp=sharing
 
 
 ### MNIST Sum-N
