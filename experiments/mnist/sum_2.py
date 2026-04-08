@@ -101,8 +101,8 @@ class MNISTNet(nn.Module):
     self.fc2 = nn.Linear(1024, 10)
 
   def forward(self, x):
-    x = F.max_pool2d(self.conv1(x), 2)
-    x = F.max_pool2d(self.conv2(x), 2)
+    x = F.relu(F.max_pool2d(self.conv1(x), 2))
+    x = F.relu(F.max_pool2d(self.conv2(x), 2))
     x = x.view(-1, 1024)
     x = F.relu(self.fc1(x))
     x = F.dropout(x, p = 0.5, training=self.training)
@@ -165,7 +165,7 @@ class Trainer():
       target = target.to(self.device)
       self.optimizer.zero_grad()
       
-      output = self.network((a_imgs, b_imgs), self.db)
+      output = self.network((a_imgs, b_imgs))
       loss = self.loss(output, target)
       loss.backward()
       self.optimizer.step()
@@ -185,7 +185,7 @@ class Trainer():
         a_imgs, b_imgs = data[0].to(self.device), data[1].to(self.device)
         target = target.to(self.device)
 
-        output = self.network((a_imgs, b_imgs), self.db)
+        output = self.network((a_imgs, b_imgs))
         test_loss += self.loss(output, target).item()
         pred = output.data.max(1, keepdim=True)[1]
         correct += pred.eq(target.data.view_as(pred)).sum()

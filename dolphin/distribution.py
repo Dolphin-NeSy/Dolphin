@@ -56,6 +56,28 @@ class Distribution:
         # assert a.type == np.bool_, "All inputs must have the type `np.bool_`"
 
         return a.__compute_possibilities(a, lambda s1, s2 : not s1)
+
+    @staticmethod
+    def from_value(value, reference: Distribution) -> Distribution:
+        """
+        Create a trivial Distribution from a single value with probability 1.
+
+        Args:
+            value: The value to wrap (any Python object)
+            reference: A reference Distribution to match batch size and device
+
+        Returns:
+            A Distribution with a single symbol and probability 1, matching
+            the batch dimensions of the reference distribution.
+
+        Usage:
+            d = Distribution.from_value(5, existing_dist)
+            # d has symbol [5] with prob 1, same batch size as existing_dist
+        """
+        batch_size = reference.tags.shape[0]
+        device = reference.tags.device
+        trivial_probs = torch.ones((batch_size, 1), device=device)
+        return Distribution(trivial_probs, [value])
         
     def __get_symbols_from_array(self, symbol_list):
         if isinstance(symbol_list, np.ndarray) and len(symbol_list.shape) == 1:
@@ -163,7 +185,7 @@ class Distribution:
                 return Distribution.copy(dist)
         all_dists = [dist.sample_top_k(dist.k) for dist in all_dists]
 
-        tags_list, combined_src = self.provenance.combine_tag_sources(all_dists[0], all_dists[1])
+        tags_list, combined_src = self.provenance.combine_tag_sources_multi(all_dists)
         num_lists = [len(dist.symbols) for dist in all_dists]
         symbol_lists = [dist.symbols for dist in all_dists]
         index_combinations = np.indices(num_lists).reshape(len(num_lists), -1).T
@@ -172,7 +194,7 @@ class Distribution:
         res_list = [function(*combination) for combination in zip(*args)]
         results = self.__get_symbols_from_array(res_list)
 
-        final_tags = self.provenance.cartesian_prod(tags_list[0], tags_list[1])
+        final_tags = self.provenance.cartesian_prod_multi(tags_list)
         prod_distribution = Distribution(final_tags, results, dist_as_probs=False, src=combined_src)
 
         if conditional:
@@ -183,19 +205,30 @@ class Distribution:
 
         return d
 
-    def __compute_possibilities(self, dist_b: Union[Distribution|np.ndarray|Any], function: Callable, conditional = False) -> Distribution:
+    def __compute_possibilities(self, dists: Union[List[Union[Distribution, np.ndarray, Any]], Distribution, np.ndarray, Any], function: Callable, conditional = False) -> Distribution:
         assert self.provenance is not None, "Provenance not set"
-        if not isinstance(dist_b, Distribution):
-            if isinstance(dist_b, np.ndarray):
-                assert len(dist_b) == len(self.symbols), "Length of symbols must match"
-                dist_b = Distribution(torch.ones(self.tags.shape[:2], device=self.tags.device), dist_b)
-            else:
-                if self.tags.dim() > 1:
-                    dist_b = Distribution(torch.ones((self.tags.shape[0], 1), device=self.tags.device), [dist_b, ])
+        
+        # Normalize input to a list (handle both list and tuple)
+        if isinstance(dists, (list, tuple)):
+            dists = list(dists)
+        else:
+            dists = [dists]
+        
+        # Convert each non-Distribution item to a Distribution
+        processed_dists = []
+        for dist_b in dists:
+            if not isinstance(dist_b, Distribution):
+                if isinstance(dist_b, np.ndarray):
+                    assert len(dist_b) == len(self.symbols), "Length of symbols must match"
+                    dist_b = Distribution(torch.ones(self.tags.shape[:2], device=self.tags.device), dist_b)
                 else:
-                    dist_b = Distribution(torch.ones(1, device=self.tags.device), [dist_b, ])
+                    if self.tags.dim() > 1:
+                        dist_b = Distribution(torch.ones((self.tags.shape[0], 1), device=self.tags.device), [dist_b, ])
+                    else:
+                        dist_b = Distribution(torch.ones(1, device=self.tags.device), [dist_b, ])
+            processed_dists.append(dist_b)
 
-        res = self.__calculate_possibilities(dist_b, function, conditional)
+        res = self.__calculate_possibilities(processed_dists, function, conditional)
         return res
     
     def apply(self, distributions: List[Distribution], function: Callable) -> Distribution:
@@ -313,6 +346,69 @@ class Distribution:
     
     def __hash__(self):
         return hash(self.id)
+
+    # =========================================================================
+    # PyTorch Integration - Allow Distribution to work with torch functions
+    # =========================================================================
+    
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        """
+        Enable Distribution to work with PyTorch functions by auto-extracting probabilities.
+        
+        When a Distribution is passed to a torch function (e.g., F.cross_entropy),
+        this method is called. It extracts probabilities from any Distribution arguments
+        and passes them to the original function.
+        
+        Example:
+            dist = model(x)  # Returns Distribution
+            loss = F.cross_entropy(dist, target)  # Works directly!
+        """
+        if kwargs is None:
+            kwargs = {}
+        
+        # Convert Distribution args to probability tensors
+        def convert_arg(arg):
+            if isinstance(arg, Distribution):
+                return arg.get_probabilities()
+            elif isinstance(arg, (list, tuple)):
+                # Recursively handle nested lists/tuples (e.g., torch.stack([dist1, dist2]))
+                return type(arg)(convert_arg(a) for a in arg)
+            return arg
+        
+        converted_args = tuple(convert_arg(arg) for arg in args)
+        converted_kwargs = {k: convert_arg(v) for k, v in kwargs.items()}
+        
+        result = func(*converted_args, **converted_kwargs)
+        return result
+    
+    def to(self, device):
+        """Move Distribution to a device."""
+        new_tags = self.tags.to(device)
+        return Distribution(new_tags, self.symbols, dist_as_probs=False, src=self.src)
+    
+    def cpu(self):
+        """Move Distribution to CPU."""
+        return self.to('cpu')
+    
+    def cuda(self, device=None):
+        """Move Distribution to CUDA."""
+        if device is None:
+            return self.to('cuda')
+        return self.to(f'cuda:{device}')
+    
+    def __getattr__(self, name):
+        """Delegate unknown attributes to the probability tensor."""
+        # Avoid infinite recursion by checking for internal attributes
+        if name in ('tags', 'symbols', 'src', 'provenance'):
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        
+        try:
+            probs = self.get_probabilities()
+            attr = getattr(probs, name)
+            return attr
+        except AttributeError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
     
     def filter(self, filter_function) -> Distribution:
         filtered_indices = [ filter_function(s) for s in self.symbols ]

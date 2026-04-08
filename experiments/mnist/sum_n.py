@@ -14,6 +14,7 @@ import torch.optim as optim
 from argparse import ArgumentParser
 from tqdm import tqdm
 
+import dolphin
 from dolphin import Distribution
 from dolphin.provenances import get_provenance
 
@@ -100,6 +101,7 @@ def mnist_sum_n_loader(data_dir, sum_n, batch_size_train, batch_size_test):
   return train_loader, test_loader
 
 
+@dolphin.distribution(range(10))
 class MNISTNet(nn.Module):
   def __init__(self):
     super(MNISTNet, self).__init__()
@@ -109,8 +111,8 @@ class MNISTNet(nn.Module):
     self.fc2 = nn.Linear(1024, 10)
 
   def forward(self, x):
-    x = F.max_pool2d(self.conv1(x), 2)
-    x = F.max_pool2d(self.conv2(x), 2)
+    x = F.relu(F.max_pool2d(self.conv1(x), 2))
+    x = F.relu(F.max_pool2d(self.conv2(x), 2))
     x = x.view(-1, 1024)
     x = F.relu(self.fc1(x))
     x = F.dropout(x, p = 0.5, training=self.training)
@@ -126,13 +128,13 @@ class MNISTSumNNet(nn.Module):
     self.mnist_net = MNISTNet()
 
   def forward(self, x: Tuple[torch.Tensor, ...]):
-    for i in range(len(x)):
-      if i == 0:
-        a = Distribution(self.mnist_net(x[i]), range(10))
-      else:
-        a = a + Distribution(self.mnist_net(x[i]), range(10)) 
+    # With @dolphin.distribution decorator, mnist_net already returns Distribution
+    # so we can directly add the outputs without manual wrapping
+    a = self.mnist_net(x[0])
+    for i in range(1, len(x)):
+      a = a + self.mnist_net(x[i])
 
-    return a.get_probabilities() # Tensor b x (sum_n*9 + 1)
+    return a
 
 
 def bce_loss(output, ground_truth):
